@@ -1,0 +1,1 @@
+{"model":{"type":"minecraft:condition","property":"minecraft:broken","on_true":{"type":"minecraft:model","model":"minecraft:item/elytra_broken"},"on_false":{"type":"marrow:layered_item","default_layers":[{"sprite":"customizableelytra:item/elytra_left"},{"sprite":"customizableelytra:item/elytra_right"}]}}}

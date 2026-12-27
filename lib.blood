@@ -1,0 +1,113 @@
+namespace customizableelytra
+
+// Each elytra wing has its own dye, banner and trim. Written new in Blood after the behaviour
+// of Hidoni/CustomizableElytra (MIT).
+
+priv const NS: str = "customizableelytra"
+priv const SNEAKING: u32 = 1u32 << 0u32
+priv const OFFHAND_SLOT: u16 = 40u16
+
+/// The wing item and its tab.
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    pack.add_item(NS, "elytra_wing", content.ItemDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, max_stack: 1u16, durability: 432u32,
+        rarity: content.RARITY_UNCOMMON, category: content.ITEM_PLAIN, attack_dmg: 0.0f32,
+        attack_speed: 0.0f32, mining_speed: 1.0f32, harvest_tier: 0u8, enchantability: 0u16,
+        armor_slot: content.ARMOR_NONE, armor_pts: 0.0f32, toughness: 0.0f32, knockback_res: 0.0f32,
+        energy_cap: 0u64, nutrition: 0u16, saturation: 0.0f32, flags: 0u32, block_id: 0u32,
+        model_id: 0u32, tab_id: 0u32,
+    })
+    pack.add_creative_tab_with_icon(NS, "creative_tab", "customizableelytra.creative_tab", content.CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE, sort_order: 0u16, flags: 0u16,
+    }, NS, "elytra_wing")
+    let _: bool = pack.add_item_tab_placement(NS, "elytra_wing", NS, "creative_tab", "")
+}
+
+/// A washed elytra or wing, or `.None` when there is nothing to wash off.
+pub fn washed(stack: marrow.StackHandle) -> Option<marrow.StackHandle> needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(doc) = components(stack.key.bits, meta_of(stack)) else { return .None }
+    let patch: str = ""
+    if is(stack, "customizableelytra:elytra_wing") {
+        let w: Wing = wing_of(doc.view_of())
+        if !customized(w) {
+            return .None
+        }
+        let clean: Wing = plain_wing()
+        clean.damage = w.damage
+        clean.repair_cost = w.repair_cost
+        clean.name = if w.name is .Some(n) { .Some(n.clone()) } else { .None }
+        clean.enchantments = if w.enchantments is .Some(e) { .Some(e.clone()) } else { .None }
+        patch = wing_patch(doc.view_of(), clean)
+    } else if is(stack, "minecraft:elytra") {
+        let custom: Vec<Field> = fields(raw(doc.view_of(), "minecraft:custom_data") ?? "")
+        if raw(custom.view_of(), "marrow:item_layers").is_none() {
+            return .None
+        }
+        let none: Vec<(str, str)> = []
+        let own: str = custom_data(doc.view_of(), none.view_of())
+        patch = "{\"!minecraft:container\":{},\"!minecraft:trim\":{},\"minecraft:item_model\":\"minecraft:elytra\",\"minecraft:lore\":[],\"minecraft:custom_data\":$own}"
+    } else {
+        return .None
+    }
+    let meta: u32 = marrow.WorldWrite.component_intern_snbt(meta_of(stack), marrow.SNBT_ITEM_COMPONENTS, patch)
+    if meta == marrow.META_ID_INVALID {
+        return .None
+    }
+    .Some(marrow.StackHandle { key: stack.key, amount: 1i64, aux_val: meta.to_u64() })
+}
+
+/// The water cauldron one level lower.
+priv fn drain(dim: i32, x: i32, y: i32, z: i32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let state: u32 = marrow.WorldRead.get_block(dim, x, y, z)
+    let out: [u8; 4] = [0u8; 4]
+    let n: i32 = marrow.WorldRead.block_state_prop(state, "level", mut out)
+    if n != 1i32 || out[0u64] < '1' || out[0u64] > '3' {
+        return
+    }
+    let next: Option<u32> = if out[0u64] == '1' {
+        marrow.WorldRead.block_state_id("minecraft:cauldron")
+    } else {
+        marrow.WorldRead.block_state_with(state, "level", if out[0u64] == '3' { "2" } else { "1" })
+    }
+    if next is .Some(to) {
+        let _: bool = marrow.WorldWrite.set_block_flags(dim, x, y, z, to, 3u32)
+    }
+}
+
+/// A water cauldron washes a wing or an elytra clean.
+pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    // The game skips a block's own right click while the player sneaks with an item.
+    if ev.player_id == 0u32 || (ev.flags & SNEAKING) != 0u32 || ev.block_hash != marrow.channel_hash("minecraft:water_cauldron") {
+        return
+    }
+    if !marrow.WorldRead.player_may_interact(ev.player_id, ev.dim, ev.x, ev.y, ev.z) {
+        return
+    }
+    if marrow.WorldRead.player_vitals(ev.player_id) is .Some(v) && v.game_mode == marrow.GAME_MODE_SPECTATOR {
+        return
+    }
+    let slot: u16 = if ev.hand == 1u8 {
+        OFFHAND_SLOT
+    } else {
+        let selected: u32 = marrow.WorldRead.player_selected_slot(ev.player_id.to_u64())
+        if selected > 8u32 {
+            return
+        }
+        selected.to_u16()
+    }
+    let stack: marrow.StackHandle = marrow.WorldRead.player_slot_get(ev.player_id, slot)
+    if stack.amount != 1i64 {
+        return
+    }
+    let .Some(clean) = washed(stack) else { return }
+    marrow.Core.cancel_event()
+    if !marrow.WorldWrite.set_player_slot(ev.player_id, slot, clean) {
+        return
+    }
+    drain(ev.dim, ev.x, ev.y, ev.z)
+    let above: marrow.Vec3d = marrow.Vec3d { x: ev.x.to_f64() + 0.5f64, y: ev.y.to_f64() + 1.0f64, z: ev.z.to_f64() + 0.5f64 }
+    marrow.WorldWrite.play_sound(marrow.channel_hash("minecraft:item.bucket.empty"), 0u64, ev.dim, above, 1.0f32, 1.0f32,
+        marrow.encode_client_sound_flags(marrow.SOUND_SOURCE_BLOCKS, false) ?? 0u16)
+}

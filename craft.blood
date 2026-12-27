@@ -1,0 +1,394 @@
+namespace customizableelytra
+
+// The crafting grid and the smithing table.
+
+priv const ELYTRA: str = "minecraft:elytra"
+priv const WING: str = "customizableelytra:elytra_wing"
+
+/// The recipe of the crafting grid. Minecraft tries recipes in the order of their paths, so
+/// this one has to come before `repair_item`, which would take two wings.
+pub const GRID_RECIPE: str = "customizableelytra:custom_elytra"
+
+/// Whether the stack is that item.
+pub fn is(stack: marrow.StackHandle, item: str) -> bool {
+    !marrow.stack_handle_is_empty(stack) && stack.key.bits == marrow.channel_hash(item)
+}
+
+priv fn stack_of(item: str, meta: u32) -> marrow.StackHandle {
+    marrow.StackHandle { key: resource.key_from_bits(marrow.channel_hash(item)), amount: 1i64, aux_val: meta.to_u64() }
+}
+
+/// The components of the two wing items stored in an elytra.
+priv fn stored_wings(meta: u32) -> Option<(u32, u32)> needs { marrow.WorldRead } {
+    let slots: [marrow.ContainerSlot; 3] = [marrow.container_slot_empty(); 3]
+    if meta != 0u32 && marrow.WorldRead.item_container_slots(meta, 0u32, mut slots) == 2u32
+        && slots[0u64].item_hash == marrow.channel_hash(WING) && slots[1u64].item_hash == marrow.channel_hash(WING) {
+        return .Some((slots[0u64].meta_id, slots[1u64].meta_id))
+    }
+    .None
+}
+
+/// The wings stored in an elytra, `(left, right)`. Plain ones when it has none. An elytra with
+/// a trim of its own shows it on both.
+pub fn wings_of(stack: marrow.StackHandle) -> Option<(Wing, Wing)> needs { marrow.WorldRead } {
+    let meta: u32 = meta_of(stack)
+    let .Some(doc) = components(stack.key.bits, meta) else { return .None }
+    let left: Wing = plain_wing()
+    let right: Wing = plain_wing()
+    if stored_wings(meta) is .Some((first, second)) {
+        let .Some(a) = components(marrow.channel_hash(WING), first) else { return .None }
+        let .Some(b) = components(marrow.channel_hash(WING), second) else { return .None }
+        left = wing_of(a.view_of())
+        right = wing_of(b.view_of())
+    }
+    if raw(doc.view_of(), "minecraft:trim") is .Some(value) {
+        left.trim = trim_of(value)
+        right.trim = trim_of(value)
+    }
+    .Some((left, right))
+}
+
+/// The wing item `w`, built on the components `from` (`0` for a new one).
+pub fn wing_stack(from: u32, w: Wing) -> Option<marrow.StackHandle> needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(doc) = components(marrow.channel_hash(WING), from) else { return .None }
+    let meta: u32 = marrow.WorldWrite.component_intern_snbt(from, marrow.SNBT_ITEM_COMPONENTS, wing_patch(doc.view_of(), w))
+    if meta == marrow.META_ID_INVALID {
+        return .None
+    }
+    .Some(stack_of(WING, meta))
+}
+
+priv fn stored(slot: u16, stack: marrow.StackHandle) -> marrow.ContainerSlot {
+    let out: marrow.ContainerSlot = marrow.container_slot_empty()
+    out.slot = slot
+    out.count = 1u32
+    out.item_hash = stack.key.bits
+    out.meta_id = meta_of(stack)
+    out
+}
+
+/// The elytra of components `from` with these two wings, and the entries in `extra`. The
+/// wing items are built on `bases`, or on those `from` holds, so that they keep what this mod
+/// does not know.
+pub fn elytra_stack(
+    from: u32,
+    bases: Option<(u32, u32)>,
+    extra: str,
+    left: Wing,
+    right: Wing,
+) -> Option<marrow.StackHandle> needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(doc) = components(marrow.channel_hash(ELYTRA), from) else { return .None }
+    let worn: str = elytra_patch(doc.view_of(), left, right)
+    let patch: str = if extra.is_empty() { move worn } else { "{$extra,${worn[1u64..worn.len()]}" }
+    let dressed: u32 = marrow.WorldWrite.component_intern_snbt(from, marrow.SNBT_ITEM_COMPONENTS, patch)
+    if dressed == marrow.META_ID_INVALID {
+        return .None
+    }
+    let (first, second) = bases ?? (stored_wings(from) ?? (0u32, 0u32))
+    let .Some(a) = wing_stack(first, left) else { return .None }
+    let .Some(b) = wing_stack(second, right) else { return .None }
+    let pair: [marrow.ContainerSlot; 2] = [stored(0u16, a), stored(1u16, b)]
+    let full: u32 = marrow.WorldWrite.component_set_container(dressed, pair)
+    if full == marrow.META_ID_INVALID {
+        return .None
+    }
+    .Some(stack_of(ELYTRA, full))
+}
+
+priv fn add_colour(rgb: u32, mut sum: [u32; 4]) {
+    let r: u32 = (rgb >> 16u32) & 0xFFu32
+    let g: u32 = (rgb >> 8u32) & 0xFFu32
+    let b: u32 = rgb & 0xFFu32
+    sum[0u64] += r
+    sum[1u64] += g
+    sum[2u64] += b
+    sum[3u64] += std.num.max(r, std.num.max(g, b))
+}
+
+priv fn brighten(v: u32, bright: f32, top: f32) -> u32 {
+    (v.to_f32() * bright / top).to_u32()
+}
+
+/// Vanilla's mix of a wing's colour with dyes: the average, brightened to the average of the
+/// brightest channels.
+pub fn mix(old: Option<u32>, dyes: [u32]) -> u32 {
+    let sum: [u32; 4] = [0u32; 4]
+    let count: u32 = 0u32
+    if old is .Some(c) {
+        add_colour(c, mut sum)
+        count += 1u32
+    }
+    for i in 0u64..dyes.len() {
+        add_colour(dyes[i], mut sum)
+        count += 1u32
+    }
+    if count == 0u32 {
+        return 0u32
+    }
+    let r: u32 = sum[0u64] / count
+    let g: u32 = sum[1u64] / count
+    let b: u32 = sum[2u64] / count
+    let bright: f32 = sum[3u64].to_f32() / count.to_f32()
+    let top: f32 = std.num.max(r, std.num.max(g, b)).to_f32()
+    if top == 0.0f32 {
+        return 0u32
+    }
+    (brighten(r, bright, top) << 16u32) | (brighten(g, bright, top) << 8u32) | brighten(b, bright, top)
+}
+
+/// The dye colour of a `<colour>_dye` item.
+priv fn dye_of(item_hash: u64) -> Option<u32> {
+    for i in 0u64..16u64 {
+        let name: str = colour_name(i)
+        if item_hash == marrow.channel_hash("minecraft:${name}_dye") {
+            return .Some(colour_of(name))
+        }
+    }
+    .None
+}
+
+priv fn banner_colour(item_hash: u64) -> Option<str> {
+    for i in 0u64..16u64 {
+        let name: str = colour_name(i)
+        if item_hash == marrow.channel_hash("minecraft:${name}_banner") {
+            return .Some(name)
+        }
+    }
+    .None
+}
+
+/// What the other items in the grid do to a wing.
+pub struct Change {
+    pub dyes: Vec<u32>
+    pub base: Option<str>
+    pub patterns: Option<str>
+    pub glow: bool
+    pub hide: bool
+}
+
+priv fn no_change() -> Change {
+    Change { dyes: [], base: .None, patterns: .None, glow: false, hide: false }
+}
+
+/// Whether upstream allows the change on `w`: a banner takes no dye and no second banner.
+priv fn allowed(w: Wing, c: Change) -> bool {
+    (c.dyes.is_empty() && c.base.is_none()) || w.base.is_none()
+}
+
+/// Whether `w` already has what glow ink or paper would give.
+priv fn done(w: Wing, c: Change) -> bool {
+    (c.glow && w.glowing) || (c.hide && w.cape_hidden)
+}
+
+priv fn apply(mut w: Wing, c: Change) {
+    if !c.dyes.is_empty() {
+        w.dyed = .Some(mix(w.dyed, c.dyes.view_of()))
+    }
+    if c.base is .Some(base) {
+        w.dyed = .None
+        w.base = .Some(base.clone())
+        w.patterns = if c.patterns is .Some(p) { .Some(p.clone()) } else { .None }
+    }
+    if c.glow {
+        w.glowing = true
+    }
+    if c.hide {
+        w.cape_hidden = true
+    }
+}
+
+/// Splits the elytra: the left wing is the result, the right one stays in the grid.
+priv fn split(slots: [marrow.StackHandle], at: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let stack: marrow.StackHandle = slots[at]
+    let .Some(wings) = wings_of(stack) else { return }
+    let .Some(doc) = components(stack.key.bits, meta_of(stack)) else { return }
+    let own: Wing = wing_of(doc.view_of())
+    let (left, right) = wings
+    left.damage = own.damage
+    left.repair_cost = own.repair_cost
+    left.name = if own.name is .Some(n) { .Some(n.clone()) } else { .None }
+    left.enchantments = if own.enchantments is .Some(e) { .Some(e.clone()) } else { .None }
+    // The elytra's name and enchantments go to the left wing. The right one keeps those it
+    // brought into the elytra.
+    right.damage = own.damage
+    right.repair_cost = own.repair_cost
+    let (base_left, base_right) = stored_wings(meta_of(stack)) ?? (0u32, 0u32)
+    let .Some(first) = wing_stack(base_left, left) else { return }
+    let .Some(second) = wing_stack(base_right, right) else { return }
+    let rest: Vec<marrow.StackHandle> = []
+    for i in 0u64..slots.len() {
+        rest.push(if i == at { second } else { marrow.stack_handle_empty() })
+    }
+    let _: bool = marrow.WorldWrite.set_craft_output(first, rest.view_of())
+}
+
+priv fn either(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(x) {
+        return .Some(x.clone())
+    }
+    if b is .Some(y) { .Some(y.clone()) } else { .None }
+}
+
+/// Two wings make an elytra: the wear is averaged, name and enchantments come from the left
+/// one first.
+priv fn combine(a: marrow.StackHandle, b: marrow.StackHandle) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(x) = components(a.key.bits, meta_of(a)) else { return }
+    let .Some(y) = components(b.key.bits, meta_of(b)) else { return }
+    let left: Wing = wing_of(x.view_of())
+    let right: Wing = wing_of(y.view_of())
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    entry(mut body, "minecraft:damage", "${(left.damage + right.damage) / 2i64}")
+    let cost: i64 = (left.repair_cost + right.repair_cost) / 2i64
+    if cost > 0i64 {
+        entry(mut body, "minecraft:repair_cost", "$cost")
+    }
+    if either(left.name, right.name) is .Some(n) {
+        entry(mut body, "minecraft:custom_name", n)
+    }
+    if either(left.enchantments, right.enchantments) is .Some(e) {
+        entry(mut body, "minecraft:enchantments", e)
+    }
+    let extra: str = text_of(body)
+    // What the elytra takes from the right wing is not kept there too.
+    if left.name.is_none() {
+        right.name = .None
+    }
+    if left.enchantments.is_none() {
+        right.enchantments = .None
+    }
+    if elytra_stack(0u32, .Some((meta_of(a), meta_of(b))), extra, left, right) is .Some(result) {
+        let _: bool = marrow.WorldWrite.set_craft_output(result, [])
+    }
+}
+
+/// Applies `c` to an elytra or a wing. Nothing when upstream would refuse.
+priv fn customize(target: marrow.StackHandle, c: Change) -> Option<marrow.StackHandle> needs { marrow.WorldRead, marrow.WorldWrite } {
+    if is(target, WING) {
+        let .Some(doc) = components(target.key.bits, meta_of(target)) else { return .None }
+        let w: Wing = wing_of(doc.view_of())
+        if !allowed(w, c) || done(w, c) {
+            return .None
+        }
+        apply(mut w, c)
+        return wing_stack(meta_of(target), w)
+    }
+    let .Some(wings) = wings_of(target) else { return .None }
+    let (left, right) = wings
+    if !allowed(left, c) || !allowed(right, c) || (done(left, c) && done(right, c)) {
+        return .None
+    }
+    apply(mut left, c)
+    apply(mut right, c)
+    elytra_stack(meta_of(target), .None, "", left, right)
+}
+
+/// The five recipes of the crafting grid.
+priv fn craft(slots: [marrow.StackHandle]) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let targets: Vec<u64> = []
+    let others: Vec<u64> = []
+    for i in 0u64..slots.len() {
+        if marrow.stack_handle_is_empty(slots[i]) {
+            continue
+        }
+        if is(slots[i], ELYTRA) || is(slots[i], WING) {
+            targets.push(i)
+        } else {
+            others.push(i)
+        }
+    }
+    if others.is_empty() {
+        if targets.len() == 1u64 && is(slots[targets[0u64]], ELYTRA) {
+            split(slots, targets[0u64])
+        } else if targets.len() == 2u64 && is(slots[targets[0u64]], WING) && is(slots[targets[1u64]], WING) {
+            combine(slots[targets[0u64]], slots[targets[1u64]])
+        }
+        return
+    }
+    if targets.len() != 1u64 {
+        return
+    }
+    let target: marrow.StackHandle = slots[targets[0u64]]
+    let c: Change = no_change()
+    for n in 0u64..others.len() {
+        let other: marrow.StackHandle = slots[others[n]]
+        if dye_of(other.key.bits) is .Some(rgb) {
+            c.dyes.push(rgb)
+            continue
+        }
+        // Everything but dye comes one at a time.
+        if others.len() != 1u64 {
+            return
+        }
+        if banner_colour(other.key.bits) is .Some(base) {
+            let .Some(doc) = components(other.key.bits, meta_of(other)) else { return }
+            let banner: Wing = wing_of(doc.view_of())
+            c.base = .Some(base.clone())
+            c.patterns = if banner.patterns is .Some(p) { .Some(p.clone()) } else { .None }
+        } else if is(other, "minecraft:glow_ink_sac") {
+            c.glow = true
+        } else if is(other, "minecraft:paper") {
+            c.hide = true
+        } else {
+            return
+        }
+    }
+    if customize(target, c) is .Some(result) {
+        let _: bool = marrow.WorldWrite.set_craft_output(result, [])
+    }
+}
+
+/// Smithing template, elytra or wing, material.
+priv fn smith(slots: [marrow.StackHandle]) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let pattern: str = ""
+    let mat: str = ""
+    for i in 0u64..18u64 {
+        let name: str = pattern_name(i)
+        if is(slots[0u64], "minecraft:${name}_armor_trim_smithing_template") {
+            pattern = name.clone()
+        }
+    }
+    for i in 0u64..11u64 {
+        let (item, name) = material(i)
+        if is(slots[2u64], "minecraft:$item") {
+            mat = name.clone()
+        }
+    }
+    if pattern.is_empty() || mat.is_empty() {
+        return
+    }
+    let target: marrow.StackHandle = slots[1u64]
+    let new: Wing = plain_wing()
+    new.trim = .Some((pattern.clone(), mat.clone()))
+    if is(target, WING) {
+        let .Some(doc) = components(target.key.bits, meta_of(target)) else { return }
+        let w: Wing = wing_of(doc.view_of())
+        if same_trim(w, new) {
+            return
+        }
+        w.trim = .Some((pattern.clone(), mat.clone()))
+        if wing_stack(meta_of(target), w) is .Some(result) {
+            let _: bool = marrow.WorldWrite.set_craft_output(result, [])
+        }
+    } else if is(target, ELYTRA) {
+        let .Some(wings) = wings_of(target) else { return }
+        let (left, right) = wings
+        if same_trim(left, new) && same_trim(right, new) {
+            return
+        }
+        left.trim = .Some((pattern.clone(), mat.clone()))
+        right.trim = .Some((pattern.clone(), mat.clone()))
+        if elytra_stack(meta_of(target), .None, "", left, right) is .Some(result) {
+            let _: bool = marrow.WorldWrite.set_craft_output(result, [])
+        }
+    }
+}
+
+/// Both recipe files end up here.
+pub fn on_craft_eval() needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(input) = marrow.WorldWrite.craft_input() else { return }
+    if input.recipe_hash == marrow.channel_hash(GRID_RECIPE) {
+        craft(input.slots.view_of())
+    } else if input.recipe_hash == marrow.channel_hash("customizableelytra:trim") && input.slots.len() == 3u64 {
+        smith(input.slots.view_of())
+    }
+}

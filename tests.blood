@@ -1,0 +1,262 @@
+namespace customizableelytra
+
+// SimHost tests. Component text is what the mod wrote, printed back as the host would.
+
+priv const PID: u32 = 7u32
+
+priv fn hash(name: str) -> u64 {
+    marrow.channel_hash(name)
+}
+
+priv fn world() -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = std.sync.Shared.new_mutex<marrow.SimState>(marrow.SimState.new())
+    let _eid = marrow.sim_add_player(s, PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.5f64 })
+    marrow.sim_set_item_components_snbt(s, hash("minecraft:elytra"), 0u32, true, "{\"minecraft:damage\":0}")
+    marrow.sim_set_item_components_snbt(s, hash("customizableelytra:elytra_wing"), 0u32, true, "{\"minecraft:damage\":0}")
+    s
+}
+
+priv fn patch_of(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, meta: u32) -> str {
+    std.sync.Shared.with_mutex<marrow.SimState, str>(s, |mut st: marrow.SimState| -> str {
+        match st.world_ops.interned_snbt.get_view(meta) {
+            .Some(v) => v.to_owned(),
+            .None => "",
+        }
+    })
+}
+
+priv fn stack(item: str, meta: u32) -> marrow.StackHandle {
+    marrow.StackHandle { key: resource.key_from_bits(hash(item)), amount: 1i64, aux_val: meta.to_u64() }
+}
+
+/// A stack of `item` with the components in `patch`.
+priv fn made(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, item: str, patch: str) -> marrow.StackHandle {
+    provide { marrow.SimHost(s) } {
+        let meta: u32 = marrow.WorldWrite.component_intern_snbt(0u32, marrow.SNBT_ITEM_COMPONENTS, patch)
+        marrow.sim_set_item_components_snbt(s, hash(item), meta, true, patch)
+        stack(item, meta)
+    }
+}
+
+/// Makes a crafted stack readable, with the wings stored in it.
+priv fn publish(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, out: marrow.StackHandle) {
+    marrow.sim_set_item_components_snbt(s, out.key.bits, meta_of(out), true, patch_of(s, meta_of(out)))
+    provide { marrow.SimHost(s) } {
+        let slots: [marrow.ContainerSlot; 3] = [marrow.container_slot_empty(); 3]
+        let n: u32 = marrow.WorldRead.item_container_slots(meta_of(out), 0u32, mut slots)
+        for i in 0u32..std.num.min(n, 3u32) {
+            let meta: u32 = slots[i.to_u64()].meta_id
+            marrow.sim_set_item_components_snbt(s, slots[i.to_u64()].item_hash, meta, true, patch_of(s, meta))
+        }
+    }
+}
+
+/// Puts `slots` in a one row grid of the recipe and returns the output.
+priv fn run(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    recipe: str,
+    slots: [marrow.StackHandle],
+) -> Option<marrow.CraftOutput> {
+    let row: Vec<marrow.StackHandle> = []
+    for i in 0u64..slots.len() {
+        row.push(slots[i])
+    }
+    marrow.sim_set_craft_input(s, .Some(marrow.CraftInput { recipe_hash: hash(recipe), width: slots.len().to_u32().to_u8(), height: 1u8, slots: row }))
+    provide { marrow.SimHost(s) } {
+        on_craft_eval()
+    }
+    let out: Option<marrow.CraftOutput> = marrow.sim_take_craft_output(s)
+    if out is .Some(o) {
+        publish(s, o.result)
+        for r in o.remainders {
+            if !marrow.stack_handle_is_empty(r) {
+                publish(s, r)
+            }
+        }
+    }
+    out
+}
+
+priv fn grid(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, slots: [marrow.StackHandle]) -> Option<marrow.CraftOutput> {
+    run(s, GRID_RECIPE, slots)
+}
+
+priv fn result(out: Option<marrow.CraftOutput>) -> marrow.StackHandle {
+    if out is .Some(o) {
+        return o.result
+    }
+    assert false
+    marrow.stack_handle_empty()
+}
+
+priv fn item(name: str) -> marrow.StackHandle {
+    stack(name, 0u32)
+}
+
+priv fn read(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, st: marrow.StackHandle) -> (Wing, Wing) {
+    provide { marrow.SimHost(s) } {
+        if wings_of(st) is .Some(w) {
+            return w
+        }
+    }
+    assert false
+    (plain_wing(), plain_wing())
+}
+
+priv fn has(text: str, part: str) -> bool {
+    text.contains(part)
+}
+
+test "two wings make an elytra and an elytra splits into them again" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let a: marrow.StackHandle = made(s, "customizableelytra:elytra_wing", "{\"minecraft:damage\":100,\"minecraft:dyed_color\":16711680,\"minecraft:custom_name\":\"Left\",\"minecraft:repair_cost\":3}")
+    let b: marrow.StackHandle = made(s, "customizableelytra:elytra_wing", "{\"minecraft:damage\":31,\"minecraft:enchantments\":{\"minecraft:mending\":1}}")
+    let elytra: marrow.StackHandle = result(grid(s, [a, b]))
+    assert elytra.key.bits == hash("minecraft:elytra")
+    let text: str = patch_of(s, meta_of(elytra))
+    assert has(text, "\"minecraft:item_model\":\"customizableelytra:elytra\"")
+    assert has(text, "item.customizableelytra.left_wing")
+    let (left, right) = read(s, elytra)
+    assert left.dyed == .Some(0xFF_0000u32)
+    assert right.dyed.is_none()
+
+    let out: Option<marrow.CraftOutput> = grid(s, [elytra])
+    let .Some(o) = out else { return }
+    assert o.result.key.bits == hash("customizableelytra:elytra_wing")
+    assert o.remainders.len() == 1u64
+    assert o.remainders[0u64].key.bits == hash("customizableelytra:elytra_wing")
+    let first: str = patch_of(s, meta_of(o.result))
+    let second: str = patch_of(s, meta_of(o.remainders[0u64]))
+    assert has(first, "\"minecraft:dyed_color\":16711680")
+    assert has(first, "\"minecraft:damage\":65")
+    assert has(second, "\"minecraft:damage\":65")
+    assert has(first, "\"minecraft:enchantments\":{\"minecraft:mending\":1}")
+    assert !has(second, "mending")
+    assert !has(second, "\"minecraft:dyed_color\"")
+}
+
+test "the grid recipe comes before Minecraft's repair recipe, which would take two wings" {
+    // Two wings are two damaged items of one kind, so `minecraft:repair_item` matches them too.
+    assert GRID_RECIPE.starts_with("customizableelytra:")
+    assert GRID_RECIPE.byte(19u64) < 'r'
+}
+
+test "splitting gives each wing back its own name, enchantments and other components" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let a: marrow.StackHandle = made(s, "customizableelytra:elytra_wing", "{\"minecraft:custom_name\":\"Port\",\"minecraft:enchantments\":{\"minecraft:unbreaking\":1}}")
+    let b: marrow.StackHandle = made(s, "customizableelytra:elytra_wing", "{\"minecraft:custom_name\":\"Star\",\"minecraft:enchantments\":{\"minecraft:mending\":1},\"minecraft:unbreakable\":{}}")
+    let elytra: marrow.StackHandle = result(grid(s, [a, b]))
+    let dyed: marrow.StackHandle = result(grid(s, [elytra, item("minecraft:red_dye")]))
+    let .Some(o) = grid(s, [dyed]) else {
+        assert false
+        return
+    }
+    let first: str = patch_of(s, meta_of(o.result))
+    let second: str = patch_of(s, meta_of(o.remainders[0u64]))
+    assert has(first, "Port") && has(first, "unbreaking")
+    assert !has(first, "Star") && !has(first, "mending")
+    assert has(second, "Star") && has(second, "mending")
+    assert !has(second, "unbreaking")
+    assert has(second, "\"minecraft:unbreakable\"")
+    assert !has(first, "\"minecraft:unbreakable\"")
+}
+
+test "dye colours both wings as Minecraft mixes it, a banner only wings without one" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let dyed: marrow.StackHandle = result(grid(s, [item("minecraft:elytra"), item("minecraft:red_dye")]))
+    let (left, right) = read(s, dyed)
+    assert left.dyed == .Some(0xB0_2E26u32)
+    assert right.dyed == .Some(0xB0_2E26u32)
+    assert mix(.None, [0x00B0_2E26u32, 0x003C_44AAu32]) == 0x00AD_5398u32
+
+    let banner: marrow.StackHandle = made(s, "minecraft:blue_banner", "{\"minecraft:banner_patterns\":[{pattern:\"minecraft:skull\",color:\"red\"}]}")
+    let patterned: marrow.StackHandle = result(grid(s, [dyed, banner]))
+    let (l, _) = read(s, patterned)
+    assert l.dyed.is_none()
+    assert l.base == .Some("blue")
+    let text: str = patch_of(s, meta_of(patterned))
+    assert has(text, "block.minecraft.banner.base.blue")
+    assert has(text, "block.minecraft.banner.skull.red")
+    assert has(text, "elytra_banner/skull.png")
+    assert grid(s, [patterned, banner]).is_none()
+    assert grid(s, [patterned, item("minecraft:red_dye")]).is_none()
+}
+
+test "glow ink and paper work once on each wing" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let glowing: marrow.StackHandle = result(grid(s, [item("minecraft:elytra"), item("minecraft:glow_ink_sac")]))
+    let (left, right) = read(s, glowing)
+    assert left.glowing && right.glowing
+    assert grid(s, [glowing, item("minecraft:glow_ink_sac")]).is_none()
+    let hidden: marrow.StackHandle = result(grid(s, [glowing, item("minecraft:paper")]))
+    let (l, _) = read(s, hidden)
+    assert l.glowing && l.cape_hidden
+    assert grid(s, [item("minecraft:paper"), item("minecraft:paper")]).is_none()
+    assert grid(s, [item("minecraft:elytra"), item("minecraft:paper"), item("minecraft:glow_ink_sac")]).is_none()
+}
+
+test "each wing gets its own worn layers, and a plain elytra none" {
+    let a: Wing = plain_wing()
+    let b: Wing = plain_wing()
+    assert armor_text(a, b) == ""
+    a.dyed = .Some(0x12_3456u32)
+    b.cape_hidden = true
+    let text: str = armor_text(a, b)
+    assert has(text, "wings,customizableelytra:textures/entity/elytra.png,#ff123456,0,128")
+    // The other wing: Minecraft's texture, no player cape, right side only.
+    assert has(text, "wings,minecraft:elytra,-1,0,256")
+    b.cape_hidden = false
+    assert has(armor_text(a, b), "wings,minecraft:elytra,-1,0,264")
+}
+
+test "smithing trims both wings, and different trims are drawn per wing" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let template: marrow.StackHandle = item("minecraft:coast_armor_trim_smithing_template")
+    let trimmed: marrow.StackHandle = result(run(s, "customizableelytra:trim", [template, item("minecraft:elytra"), item("minecraft:redstone")]))
+    let text: str = patch_of(s, meta_of(trimmed))
+    assert has(text, "\"minecraft:trim\":{pattern:\"minecraft:coast\",material:\"minecraft:redstone\"}")
+    assert !has(text, "marrow:armor_layers")
+    assert run(s, "customizableelytra:trim", [template, trimmed, item("minecraft:redstone")]).is_none()
+
+    let one: marrow.StackHandle = result(run(s, "customizableelytra:trim", [template, item("customizableelytra:elytra_wing"), item("minecraft:gold_ingot")]))
+    let other: marrow.StackHandle = result(run(s, "customizableelytra:trim", [template, item("customizableelytra:elytra_wing"), item("minecraft:emerald")]))
+    let mixed: marrow.StackHandle = result(grid(s, [one, other]))
+    let both: str = patch_of(s, meta_of(mixed))
+    assert !has(both, "\"minecraft:trim\"")
+    assert has(both, "elytra_trim/coast.png")
+    assert has(both, "minecraft:trims/items/elytra_left_wing_trim_gold")
+    assert has(both, "minecraft:trims/items/elytra_right_wing_trim_emerald")
+}
+
+test "a water cauldron washes and loses one level" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let clean: marrow.StackHandle = item("minecraft:elytra")
+    let dyed: marrow.StackHandle = result(grid(s, [clean, item("minecraft:red_dye")]))
+    marrow.sim_register_block_state(s, 1u32, "minecraft:cauldron", true, 0u32, 2.0f32, [])
+    marrow.sim_register_block_state(s, 2u32, "minecraft:water_cauldron[level=1]", false, 0u32, 2.0f32, [])
+    marrow.sim_set_block_state_prop(s, 2u32, "level", .Some("1"))
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 0i32, 63i32, 0i32, 2u32)
+        assert marrow.WorldWrite.set_player_slot(PID, 0u16, clean)
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.player_id = PID
+        ev.y = 63i32
+        ev.block_hash = hash("minecraft:water_cauldron")
+        marrow.sim_set_event_context(s, ev)
+        on_block_interact()
+        assert marrow.WorldRead.get_block(0i32, 0i32, 63i32, 0i32) == 2u32
+        assert marrow.WorldWrite.set_player_slot(PID, 0u16, dyed)
+        on_block_interact()
+        assert marrow.WorldRead.get_block(0i32, 0i32, 63i32, 0i32) == 1u32
+        let now: marrow.StackHandle = marrow.WorldRead.player_slot_get(PID, 0u16)
+        let slots: [marrow.ContainerSlot; 3] = [marrow.container_slot_empty(); 3]
+        assert marrow.WorldRead.item_container_slots(meta_of(now), 0u32, mut slots) == 0u32
+        assert has(patch_of(s, meta_of(now)), "\"minecraft:item_model\":\"minecraft:elytra\"")
+    }
+}

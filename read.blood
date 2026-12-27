@@ -1,0 +1,149 @@
+namespace customizableelytra
+
+// Reading component text.
+
+/// Largest component text the host gives out.
+pub const SNBT_CAP: u64 = 65536u64
+
+/// The interned component id of a stack.
+pub fn meta_of(stack: marrow.StackHandle) -> u32 {
+    (stack.aux_val & 0xFFFF_FFFFu64).to_u32()
+}
+
+/// One entry of an SNBT compound. The value stays the host's own text.
+pub struct Field {
+    /// Key, without quotes.
+    pub key: str
+    /// Value as SNBT.
+    pub value: str
+}
+
+/// The entries of the SNBT list or compound `text`, split at its own commas. Values are
+/// not parsed: vanilla writes lists of mixed types (lore), which `nbt.parse_snbt` refuses.
+pub fn items(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    if text.len() < 2u64 {
+        return move out
+    }
+    let depth: u32 = 0u32
+    let quoted: u8 = 0u8
+    let skip: bool = false
+    let start: u64 = 1u64
+    let end: u64 = text.len() - 1u64
+    for i in 1u64..end {
+        let b: u8 = text.byte(i)
+        if skip {
+            skip = false
+        } else if quoted != 0u8 {
+            if b == '\\' {
+                skip = true
+            } else if b == quoted {
+                quoted = 0u8
+            }
+        } else if b == '"' || b == '\'' {
+            quoted = b
+        } else if b == '{' || b == '[' {
+            depth += 1u32
+        } else if (b == '}' || b == ']') && depth > 0u32 {
+            depth -= 1u32
+        } else if b == ',' && depth == 0u32 {
+            out.push(text[start..i].trim().clone())
+            start = i + 1u64
+        }
+    }
+    let last: str = text[start..end].trim().clone()
+    if !last.is_empty() {
+        out.push(move last)
+    }
+    move out
+}
+
+/// The entries of the SNBT compound `text`.
+pub fn fields(text: str) -> Vec<Field> {
+    let out: Vec<Field> = Vec.new<Field>()
+    let list: Vec<str> = items(text)
+    for n in 0u64..list.len() {
+        let item: str = list[n].clone()
+        if item.is_empty() {
+            continue
+        }
+        let quote_byte: u8 = item.byte(0u64)
+        let quoted: bool = quote_byte == '"' || quote_byte == '\''
+        let from: u64 = if quoted { 1u64 } else { 0u64 }
+        let i: u64 = from
+        let stop: u8 = if quoted { quote_byte } else { ':' }
+        while i < item.len() && item.byte(i) != stop {
+            i += 1u64
+        }
+        let colon: u64 = if quoted { i + 1u64 } else { i }
+        if colon >= item.len() || item.byte(colon) != ':' {
+            continue
+        }
+        out.push(Field {
+            key: item[from..i].trim().clone()
+            value: item[colon + 1u64..item.len()].trim().clone()
+        })
+    }
+    move out
+}
+
+/// The component text of a stack, defaults included. `.None` when the host cannot give it.
+pub fn component_text(item_hash: u64, meta: u32) -> Option<str> needs { marrow.WorldRead } {
+    let buf: Vec<u8> = Vec.filled<u8>(SNBT_CAP, 0u8)
+    let n: i64 = marrow.WorldRead.item_components_snbt(item_hash, meta, true, mut buf.view_of_mut())
+    if n <= 0i64 || n.to_u64() > SNBT_CAP {
+        return .None
+    }
+    try {
+        .Some(std.text.from_utf8_slice(buf.view_of()[0u64..n.to_u64()])?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// All components of a stack. `.None` when the host cannot give them.
+pub fn components(item_hash: u64, meta: u32) -> Option<Vec<Field>> needs { marrow.WorldRead } {
+    let .Some(text) = component_text(item_hash, meta) else { return .None }
+    .Some(fields(text))
+}
+
+/// The value of `key`.
+pub fn raw(list: [Field], key: str) -> Option<str> {
+    for i in 0u64..list.len() {
+        if list[i].key == key {
+            return .Some(list[i].value.clone())
+        }
+    }
+    .None
+}
+
+/// A number written as `5`, `1b` or `8.0d`, without its fraction. `0` when it is none.
+pub fn integer(text: str) -> i64 {
+    let negative: bool = text.starts_with("-")
+    let value: i64 = 0i64
+    let from: u64 = if negative { 1u64 } else { 0u64 }
+    for i in from..text.len() {
+        let b: u8 = text.byte(i)
+        if b < '0' || b > '9' || value > 1_000_000_000i64 {
+            break
+        }
+        value = value * 10i64 + (b - '0').to_i64()
+    }
+    if negative { -value } else { value }
+}
+
+/// The number component `key`, or `0`.
+pub fn number(list: [Field], key: str) -> i64 {
+    integer(raw(list, key) ?? "")
+}
+
+/// `text` as a quoted SNBT string.
+pub fn quote(text: str) -> str {
+    let escaped: str = text.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$escaped\""
+}
+
+/// The text built in `body`.
+pub fn text_of(body: std.bytes.Bytes) -> str {
+    try { body.to_str()? } catch { std.Malformed { .. } => "" }
+}

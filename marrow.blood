@@ -1,0 +1,20 @@
+// Unofficial Marrow port of Hidoni/CustomizableElytra (MIT).
+// Not made by, endorsed by, or affiliated with the upstream author.
+Mod {
+    id: "customizableelytra"
+    name: "Customizable Elytra (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "Dye, pattern and trim each elytra wing on its own. Unofficial Marrow port of Customizable Elytra."
+    side: .Both
+    sdk: "^0.3.18"
+    mc: ["26.4.1"]
+    license: "MIT"
+    authors: ["G9Pedro", "Hidoni (upstream)"]
+    repo: "https://github.com/G9Pedro/marrow-customizableelytra"
+    homepage: "https://github.com/G9Pedro/marrow-customizableelytra"
+    issues: "https://github.com/G9Pedro/marrow-customizableelytra/issues"
+    icon: "assets/customizableelytra/icon.png"
+    caps: [.WorldRead, .WorldWrite]
+    hooks: [.CraftEval, .BlockInteract]
+    deps: []
+}

@@ -1,0 +1,462 @@
+namespace customizableelytra
+
+// One wing's look and wear, and the components and layers that show it.
+
+priv const WHITE: u32 = 0x00FF_FFFFu32
+
+/// The sixteen dye colours in Minecraft's order.
+pub fn colour_name(i: u64) -> str {
+    let names: [str; 16] = [
+        "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+        "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+    ]
+    names[i].clone()
+}
+
+/// The colour a dye gives to cloth, as `0xRRGGBB`.
+pub fn colour_of(name: str) -> u32 {
+    let values: [u32; 16] = [
+        0x00F9_FFFEu32, 0x00F9_801Du32, 0x00C7_4EBDu32, 0x003A_B3DAu32, 0x00FE_D83Du32, 0x0080_C71Fu32,
+        0x00F3_8BAAu32, 0x0047_4F52u32, 0x009D_9D97u32, 0x0016_9C9Cu32, 0x0089_32B8u32, 0x003C_44AAu32,
+        0x0083_5432u32, 0x005E_7C16u32, 0x00B0_2E26u32, 0x001D_1D21u32,
+    ]
+    for i in 0u64..16u64 {
+        if colour_name(i) == name {
+            return values[i]
+        }
+    }
+    WHITE
+}
+
+/// The trim patterns with a template.
+pub fn pattern_name(i: u64) -> str {
+    let names: [str; 18] = [
+        "bolt", "coast", "dune", "eye", "flow", "host", "raiser", "rib", "sentry", "shaper",
+        "silence", "snout", "spire", "tide", "vex", "ward", "wayfinder", "wild",
+    ]
+    names[i].clone()
+}
+
+/// The item of trim material `i`, and the material's name.
+pub fn material(i: u64) -> (str, str) {
+    let items: [str; 11] = [
+        "quartz", "iron_ingot", "netherite_ingot", "redstone", "copper_ingot", "gold_ingot",
+        "emerald", "diamond", "lapis_lazuli", "amethyst_shard", "resin_brick",
+    ]
+    let names: [str; 11] = [
+        "quartz", "iron", "netherite", "redstone", "copper", "gold", "emerald", "diamond",
+        "lapis", "amethyst", "resin",
+    ]
+    (items[i].clone(), names[i].clone())
+}
+
+/// A flat colour for a trim material, for the layers that cannot use Minecraft's palette.
+priv fn material_tint(name: str) -> u32 {
+    let tints: [u32; 11] = [
+        0x00E3_D4C4u32, 0x00EC_ECECu32, 0x0062_5859u32, 0x0097_1607u32, 0x00B4_684Du32, 0x00DE_B12Du32,
+        0x0011_A036u32, 0x006E_ECD2u32, 0x0041_6E97u32, 0x009A_5CC6u32, 0x00FC_7812u32,
+    ]
+    for i in 0u64..11u64 {
+        let (_, have) = material(i)
+        if have == name {
+            return tints[i]
+        }
+    }
+    WHITE
+}
+
+/// One wing.
+pub struct Wing {
+    pub damage: i64
+    pub repair_cost: i64
+    /// The custom name, as SNBT.
+    pub name: Option<str>
+    /// The enchantments, as SNBT.
+    pub enchantments: Option<str>
+    pub dyed: Option<u32>
+    /// The banner's base colour.
+    pub base: Option<str>
+    /// The banner's patterns, as an SNBT list.
+    pub patterns: Option<str>
+    /// Trim pattern and material, both without `minecraft:`.
+    pub trim: Option<(str, str)>
+    pub glowing: bool
+    pub cape_hidden: bool
+}
+
+/// A wing with no look of its own.
+pub fn plain_wing() -> Wing {
+    Wing {
+        damage: 0i64, repair_cost: 0i64, name: .None, enchantments: .None, dyed: .None, base: .None,
+        patterns: .None, trim: .None, glowing: false, cape_hidden: false,
+    }
+}
+
+/// The text of a quoted SNBT string, or `text` itself.
+pub fn unquoted(text: str) -> str {
+    if text.len() >= 2u64 && (text.byte(0u64) == '"' || text.byte(0u64) == '\'') {
+        return text[1u64..text.len() - 1u64].clone()
+    }
+    text.clone()
+}
+
+priv fn short(text: str) -> str {
+    let name: str = unquoted(text)
+    if name.starts_with("minecraft:") { name[10u64..name.len()].clone() } else { move name }
+}
+
+/// The trim of a `minecraft:trim` value.
+pub fn trim_of(value: str) -> Option<(str, str)> {
+    let have: Vec<Field> = fields(value)
+    let .Some(pattern) = raw(have.view_of(), "pattern") else { return .None }
+    let .Some(mat) = raw(have.view_of(), "material") else { return .None }
+    .Some((short(pattern), short(mat)))
+}
+
+/// The wing that `doc` describes.
+pub fn wing_of(doc: [Field]) -> Wing {
+    let out: Wing = plain_wing()
+    out.damage = number(doc, "minecraft:damage")
+    out.repair_cost = number(doc, "minecraft:repair_cost")
+    out.name = raw(doc, "minecraft:custom_name")
+    if raw(doc, "minecraft:enchantments") is .Some(e) {
+        if e != "{}" {
+            out.enchantments = .Some(e.clone())
+        }
+    }
+    if raw(doc, "minecraft:dyed_color") is .Some(v) {
+        out.dyed = .Some((integer(v) & 0xFF_FFFFi64).to_u32())
+    }
+    if raw(doc, "minecraft:base_color") is .Some(v) {
+        out.base = .Some(unquoted(v))
+    }
+    if raw(doc, "minecraft:banner_patterns") is .Some(v) {
+        if v != "[]" {
+            out.patterns = .Some(v.clone())
+        }
+    }
+    if raw(doc, "minecraft:trim") is .Some(v) {
+        out.trim = trim_of(v)
+    }
+    let custom: Vec<Field> = fields(raw(doc, "minecraft:custom_data") ?? "")
+    let own: Vec<Field> = fields(raw(custom.view_of(), "customizableelytra") ?? "")
+    out.glowing = number(own.view_of(), "glowing") != 0i64
+    out.cape_hidden = number(own.view_of(), "cape_hidden") != 0i64
+    out
+}
+
+/// Whether the wing looks different from a new one.
+pub fn customized(w: Wing) -> bool {
+    w.dyed.is_some() || w.base.is_some() || w.trim.is_some() || w.glowing || w.cape_hidden
+}
+
+/// Whether two wings wear the same trim.
+pub fn same_trim(a: Wing, b: Wing) -> bool {
+    trim_value(a) == trim_value(b)
+}
+
+/// The `minecraft:trim` value of a wing.
+pub fn trim_value(w: Wing) -> Option<str> {
+    if w.trim is .Some((pattern, mat)) {
+        .Some("{pattern:\"minecraft:$pattern\",material:\"minecraft:$mat\"}")
+    } else {
+        .None
+    }
+}
+
+/// The banner's patterns as `(pattern, colour)`.
+pub fn pattern_list(w: Wing) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if w.patterns is .Some(text) {
+        let list: Vec<str> = items(text)
+        for i in 0u64..list.len() {
+            let entry: Vec<Field> = fields(list[i])
+            let .Some(pattern) = raw(entry.view_of(), "pattern") else { continue }
+            out.push((short(pattern), unquoted(raw(entry.view_of(), "color") ?? "white")))
+        }
+    }
+    out
+}
+
+/// The colour of the cloth of a dyed or bannered wing.
+priv fn cloth(w: Wing) -> u32 {
+    match w.dyed {
+        .Some(c) => c,
+        .None => if w.base is .Some(name) { colour_of(name) } else { WHITE },
+    }
+}
+
+priv fn armor_layer(mut out: Vec<marrow.ArmorLayerSpec>, texture: str, rgb: u32, flags: u32) {
+    out.push(marrow.ArmorLayerSpec.tinted("wings", texture, 0xFF00_0000u32 | rgb, 0u8, flags))
+}
+
+/// What one wing wears. `trim` adds the trim as a layer, for wings that differ.
+priv fn worn_layers(mut out: Vec<marrow.ArmorLayerSpec>, w: Wing, side: u32, trim: bool) {
+    let flags: u32 = side | (if w.glowing { marrow.ARMOR_LAYER_FLAG_EMISSIVE } else { 0u32 })
+    let skip: u32 = flags | marrow.ARMOR_LAYER_FLAG_SKIP_MISSING
+    if w.dyed.is_some() || w.base.is_some() {
+        armor_layer(mut out, "customizableelytra:textures/entity/elytra.png", cloth(w), flags)
+        if w.dyed.is_none() {
+            let patterns: Vec<(str, str)> = pattern_list(w)
+            // Sixteen layers for both wings: base and trim leave room for six patterns each.
+            for i in 0u64..std.num.min(patterns.len(), 6u64) {
+                let name: str = patterns[i].0.clone()
+                // Another mod's pattern has no wing texture.
+                if name.contains(":") {
+                    continue
+                }
+                let colour: u32 = colour_of(patterns[i].1)
+                armor_layer(mut out, "customizableelytra:textures/entity/elytra_banner/$name.png", colour, skip)
+            }
+        }
+    } else {
+        let cape: u32 = if w.cape_hidden { 0u32 } else { marrow.ARMOR_LAYER_FLAG_USE_PLAYER_TEXTURE }
+        armor_layer(mut out, "minecraft:elytra", WHITE, flags | cape)
+    }
+    if trim {
+        if w.trim is .Some((pattern, mat)) {
+            armor_layer(mut out, "customizableelytra:textures/entity/elytra_trim/$pattern.png", material_tint(mat), skip)
+        }
+    }
+}
+
+priv fn redrawn(w: Wing) -> bool {
+    w.dyed.is_some() || w.base.is_some() || w.glowing || w.cape_hidden
+}
+
+priv fn text_of_bytes(bytes: Vec<u8>) -> str {
+    try { std.text.from_utf8_slice(bytes.view_of())?.clone() } catch { std.Malformed { .. } => "" }
+}
+
+/// The worn layers of an elytra, or `""` when Minecraft's own drawing already shows it.
+pub fn armor_text(left: Wing, right: Wing) -> str {
+    let differ: bool = !same_trim(left, right)
+    if !differ && !redrawn(left) && !redrawn(right) {
+        return ""
+    }
+    let out: Vec<marrow.ArmorLayerSpec> = []
+    worn_layers(mut out, left, marrow.ARMOR_LAYER_FLAG_LEFT_WING, differ)
+    worn_layers(mut out, right, marrow.ARMOR_LAYER_FLAG_RIGHT_WING, differ)
+    text_of_bytes(marrow.encode_armor_layers_text(out.view_of()))
+}
+
+priv fn icon_layer(mut out: Vec<marrow.ItemLayerSpec>, sprite: str, rgb: u32) {
+    out.push(marrow.ItemLayerSpec.tinted(sprite, 0xFF00_0000u32 | rgb, 0u8, 0u32))
+}
+
+/// One wing's picture. `side` is the wing's trim sprite, which `items.json` colours with
+/// Minecraft's trim palettes.
+priv fn icon(mut out: Vec<marrow.ItemLayerSpec>, w: Wing, base: str, side: str) {
+    icon_layer(mut out, base, cloth(w))
+    if w.trim is .Some((_, mat)) {
+        icon_layer(mut out, "minecraft:trims/items/${side}_$mat", WHITE)
+    }
+}
+
+/// The inventory picture of an elytra.
+pub fn elytra_icon(left: Wing, right: Wing) -> str {
+    let out: Vec<marrow.ItemLayerSpec> = []
+    icon(mut out, left, "customizableelytra:item/elytra_left", "elytra_left_wing_trim")
+    icon(mut out, right, "customizableelytra:item/elytra_right", "elytra_right_wing_trim")
+    text_of_bytes(marrow.encode_item_layers_text(out.view_of()))
+}
+
+/// The inventory picture of a wing.
+pub fn wing_icon(w: Wing) -> str {
+    let out: Vec<marrow.ItemLayerSpec> = []
+    icon(mut out, w, "customizableelytra:item/elytra_wing", "elytra_wing_trim")
+    text_of_bytes(marrow.encode_item_layers_text(out.view_of()))
+}
+
+priv fn line(key: str) -> str {
+    "{translate:\"$key\",color:\"gray\",italic:0b}"
+}
+
+priv fn colour_line(rgb: u32) -> str {
+    let digits: str = "0123456789ABCDEF"
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('#')
+    for i in 0u32..6u32 {
+        out.push_byte(digits.byte(((rgb >> (20u32 - i * 4u32)) & 0xFu32).to_u64()))
+    }
+    let hex: str = text_of(out)
+    "{translate:\"item.color\",with:[\"$hex\"],color:\"gray\",italic:0b}"
+}
+
+/// What the tooltip says about a wing. `vanilla` is false for the wing item, whose colour,
+/// patterns and trim Minecraft already lists.
+pub fn describe(w: Wing, vanilla: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if w.glowing {
+        out.push(line("item.customizableelytra.glowing_wing"))
+    }
+    if w.cape_hidden {
+        out.push(line("item.customizableelytra.cape_hidden"))
+    }
+    if !vanilla {
+        return out
+    }
+    if w.dyed is .Some(c) {
+        out.push(colour_line(c))
+    }
+    if w.base is .Some(base) {
+        out.push(line("block.minecraft.banner.base.$base"))
+        let patterns: Vec<(str, str)> = pattern_list(w)
+        for i in 0u64..patterns.len() {
+            let name: str = patterns[i].0.clone()
+            let colour: str = patterns[i].1.clone()
+            out.push(line("block.minecraft.banner.$name.$colour"))
+        }
+    }
+    if w.trim is .Some((pattern, mat)) {
+        out.push(line("trim_pattern.minecraft.$pattern"))
+        out.push(line("trim_material.minecraft.$mat"))
+    }
+    out
+}
+
+priv fn joined(list: [str]) -> str {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0u64..list.len() {
+        if i > 0u64 {
+            body.push_byte(',')
+        }
+        body.push_str(list[i])
+    }
+    text_of(body)
+}
+
+/// The lore of an elytra: once when both wings agree, else under each wing's name.
+pub fn elytra_lore(left: Wing, right: Wing) -> str {
+    let a: str = joined(describe(left, true).view_of())
+    let b: str = joined(describe(right, true).view_of())
+    if a == b {
+        return "[$a]"
+    }
+    let out: Vec<str> = []
+    if !a.is_empty() {
+        out.push(line("item.customizableelytra.left_wing"))
+        out.push(a.clone())
+    }
+    if !b.is_empty() {
+        out.push(line("item.customizableelytra.right_wing"))
+        out.push(b.clone())
+    }
+    let all: str = joined(out.view_of())
+    "[$all]"
+}
+
+/// Adds one `"key":value` entry to an SNBT compound body.
+pub fn entry(mut body: std.bytes.Bytes, key: str, value: str) {
+    if body.len() > 0u64 {
+        body.push_byte(',')
+    }
+    body.push_str("\"$key\":$value")
+}
+
+priv fn set_or_remove(mut body: std.bytes.Bytes, key: str, value: Option<str>) {
+    match value {
+        .Some(v) => entry(mut body, key, v),
+        .None => entry(mut body, "!$key", "{}"),
+    }
+}
+
+priv fn ours(key: str) -> bool {
+    key == "customizableelytra" || key == "marrow:item_layers" || key == "marrow:armor_layers"
+}
+
+/// `custom_data` without this mod's keys, plus the entries in `own`.
+pub fn custom_data(doc: [Field], own: [(str, str)]) -> str {
+    let have: Vec<Field> = fields(raw(doc, "minecraft:custom_data") ?? "")
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0u64..have.len() {
+        if !ours(have[i].key) {
+            entry(mut body, have[i].key, have[i].value)
+        }
+    }
+    for i in 0u64..own.len() {
+        let key: str = own[i].0.clone()
+        let value: str = own[i].1.clone()
+        entry(mut body, key, value)
+    }
+    let text: str = text_of(body)
+    "{$text}"
+}
+
+/// The patch that gives a wing item the look and wear of `w`. `doc` is what it has now.
+pub fn wing_patch(doc: [Field], w: Wing) -> str {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    entry(mut body, "minecraft:damage", "${w.damage}")
+    // A stored wing brings its old values, so each one is written, also an empty one.
+    entry(mut body, "minecraft:repair_cost", "${w.repair_cost}")
+    let name: Option<str> = if w.name is .Some(n) { .Some(n.clone()) } else { .None }
+    set_or_remove(mut body, "minecraft:custom_name", name)
+    let enchantments: str = if w.enchantments is .Some(e) { e.clone() } else { "{}" }
+    entry(mut body, "minecraft:enchantments", enchantments)
+    let dyed: Option<str> = if w.dyed is .Some(c) { .Some("$c") } else { .None }
+    set_or_remove(mut body, "minecraft:dyed_color", dyed)
+    let base: Option<str> = if w.base is .Some(c) { .Some("\"$c\"") } else { .None }
+    set_or_remove(mut body, "minecraft:base_color", base)
+    let patterns: Option<str> = if w.patterns is .Some(p) { .Some(p.clone()) } else { .None }
+    set_or_remove(mut body, "minecraft:banner_patterns", patterns)
+    set_or_remove(mut body, "minecraft:trim", trim_value(w))
+    let own: Vec<(str, str)> = []
+    let flags: Vec<str> = []
+    if w.glowing {
+        flags.push("glowing:1b")
+    }
+    if w.cape_hidden {
+        flags.push("cape_hidden:1b")
+    }
+    if !flags.is_empty() {
+        let inner: str = joined(flags.view_of())
+        own.push(("customizableelytra", "{$inner}"))
+    }
+    if customized(w) {
+        own.push(("marrow:item_layers", quote(wing_icon(w))))
+    }
+    entry(mut body, "minecraft:custom_data", custom_data(doc, own.view_of()))
+    let lines: str = joined(describe(w, false).view_of())
+    entry(mut body, "minecraft:lore", "[$lines]")
+    let text: str = text_of(body)
+    "{$text}"
+}
+
+/// `tooltip_display` that also hides the stored wings.
+priv fn hidden(doc: [Field]) -> str {
+    let have: Vec<Field> = fields(raw(doc, "minecraft:tooltip_display") ?? "")
+    let list: Vec<str> = items(raw(have.view_of(), "hidden_components") ?? "")
+    let wanted: str = "\"minecraft:container\""
+    let found: bool = false
+    for i in 0u64..list.len() {
+        found = found || list[i] == wanted
+    }
+    if !found {
+        list.push(wanted)
+    }
+    let text: str = joined(list.view_of())
+    let flag: str = if number(have.view_of(), "hide_tooltip") != 0i64 { "1b" } else { "0b" }
+    "{hide_tooltip:$flag,hidden_components:[$text]}"
+}
+
+/// The patch for an elytra of these wings, without the stored wings themselves.
+pub fn elytra_patch(doc: [Field], left: Wing, right: Wing) -> str {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    let shared: Option<str> = if same_trim(left, right) { trim_value(left) } else { .None }
+    set_or_remove(mut body, "minecraft:trim", shared)
+    let own: Vec<(str, str)> = []
+    let changed: bool = customized(left) || customized(right)
+    if changed {
+        own.push(("marrow:item_layers", quote(elytra_icon(left, right))))
+        let worn: str = armor_text(left, right)
+        if !worn.is_empty() {
+            own.push(("marrow:armor_layers", quote(worn)))
+        }
+    }
+    entry(mut body, "minecraft:custom_data", custom_data(doc, own.view_of()))
+    entry(mut body, "minecraft:item_model", if changed { "\"customizableelytra:elytra\"" } else { "\"minecraft:elytra\"" })
+    entry(mut body, "minecraft:lore", elytra_lore(left, right))
+    entry(mut body, "minecraft:tooltip_display", hidden(doc))
+    let text: str = text_of(body)
+    "{$text}"
+}
