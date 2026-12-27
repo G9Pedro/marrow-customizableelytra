@@ -13,11 +13,17 @@
 ## Included upstream material
 
 - The language files in `assets/customizableelytra/lang/`.
-- The elytra, banner pattern and item textures under `assets/customizableelytra/textures/` and
-  `assets/minecraft/textures/`, and `icon.png`. Some of them appear to be edits of Minecraft's own
-  textures, which belong to Mojang Studios.
-  `textures/entity/elytra.png` is Minecraft's elytra texture recoloured to grey, so that a dye can
-  tint it.
+- The banner pattern and trim textures under `assets/customizableelytra/textures/` and
+  `assets/minecraft/textures/`.
+
+## Made for this port
+
+- `textures/entity/elytra.png` (the grey wing that dyes tint) and `textures/item/elytra_left.png`,
+  `elytra_right.png` and `elytra_wing.png`, under the port's license. They replace upstream's files, which were
+  Minecraft's own pictures cut apart or recoloured.
+- made with `marrow logo`.
 
 All `.blood` files were written new in Blood after the behaviour of the upstream mod. No Java
 source or build file was copied.
+
+The icon and logo are made with `marrow logo` and not taken from the original.
